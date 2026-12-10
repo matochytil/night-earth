@@ -16,10 +16,18 @@ const ORIGIN = Date.UTC(1900, 0, 1);
 const NAMES = [
   "tsunami",
   "tornado",
-  "hurricane",
+  "cyclone",
+  "flood",
   "tsunami-forecast",
   "tornado-forecast",
-  "hurricane-forecast",
+  "cyclone-forecast",
+  "flood-forecast",
+  "flood-hindcast",
+  "tornado-hindcast",
+  "tsunami-forecast-legacy",
+  "tornado-forecast-legacy",
+  "cyclone-forecast-legacy",
+  "flood-forecast-legacy",
 ];
 
 async function pack(name) {

@@ -14,12 +14,14 @@
     "pack": "node scripts/pack-bin.mjs",
     "pack:hazards": "node scripts/pack-hazards.mjs",
     "data": "node scripts/fetch-earthquakes.mjs && node scripts/generate-forecast.mjs && node scripts/pack-bin.mjs",
-    "data:hazards": "node scripts/fetch-hazards.mjs && node scripts/generate-hazard-forecast.mjs && node scripts/pack-hazards.mjs"
+    "data:hazards": "node scripts/fetch-hazards.mjs && node scripts/generate-hazard-forecast.mjs && node scripts/pack-hazards.mjs",
+    "plot:trends": "python scripts/plot-hazard-trends.py"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
     "typescript": "~7.0.2",
-    "vite": "^8.4.0"
+    "vite": "^8.4.0",
+    "xlsx": "^0.18.5"
   },
   "dependencies": {
     "three": "^0.187.0"

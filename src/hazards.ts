@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { latLonToVector3 } from "./earthquakes";
 
-export type HazardKind = "tsunami" | "tornado" | "hurricane";
+export type HazardKind = "tsunami" | "tornado" | "cyclone" | "flood";
 
 export interface HazardMeta {
   name: string;
@@ -61,7 +61,8 @@ const PALETTE: Record<
 > = {
   tsunami: { rgb: [0.2, 0.88, 0.98], basePixels: 5.5 },
   tornado: { rgb: [0.85, 0.45, 1.0], basePixels: 5.5 },
-  hurricane: { rgb: [1.0, 0.35, 0.55], basePixels: 9.0 },
+  cyclone: { rgb: [1.0, 0.35, 0.55], basePixels: 9.0 },
+  flood: { rgb: [0.25, 0.55, 1.0], basePixels: 7.0 },
 };
 
 export async function loadHazardMeta(url: string): Promise<HazardMeta> {
@@ -453,7 +454,7 @@ export function createHazardLayerFromBin(
   const points = new THREE.Points(geometry, material);
   points.frustumCulled = false;
   points.renderOrder =
-    kind === "tsunami" ? 4 : kind === "tornado" ? 5 : 6;
+    kind === "tsunami" ? 4 : kind === "flood" ? 5 : kind === "tornado" ? 6 : 7;
 
   const root = new THREE.Group();
   root.add(points);

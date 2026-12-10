@@ -12,6 +12,12 @@ dist
 dist-ssr
 *.local
 
+# Scratch downloads for hazard fetch scripts
+public/data/_dfo_floods.*
+public/data/_FloodArchive.*
+scripts/_peek_gpkg.py
+scripts/out/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

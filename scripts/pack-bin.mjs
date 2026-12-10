@@ -58,4 +58,5 @@ async function pack(name) {
 
 await pack("earthquakes-m5");
 await pack("forecast-m5");
+await pack("forecast-m5-legacy");
 console.log("Done.");

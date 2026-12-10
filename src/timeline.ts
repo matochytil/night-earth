@@ -105,10 +105,9 @@ export function createTimeline(options: {
     setPlaying(!playing);
   });
 
+  // Scrub moves the cursor but does NOT pause playback if it was running.
   range.addEventListener("pointerdown", () => {
     scrubbing = true;
-    playing = false;
-    playBtn.textContent = "▶";
   });
 
   range.addEventListener("pointerup", () => {
@@ -123,7 +122,6 @@ export function createTimeline(options: {
 
   range.addEventListener("input", () => {
     const t = Number(range.value) / 1000;
-    playing = false;
     scrubbing = true;
     setTime(minTime + t * span, true);
   });

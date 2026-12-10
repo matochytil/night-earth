@@ -1,7 +1,10 @@
 /**
- * Pedagogical forecasts for tsunami / tornado / hurricane → 2100.
- * Same teaching idea as quakes: train on full biased yearly counts,
- * bootstrap historical locations + jitter, cap rendered points.
+ * Stochastic hazard forecasts / hindcasts → believable yearly paths.
+ *
+ * - Anchor to recent catalog mean (detection-stable window when set)
+ * - Mild dampened growth (not explosive MLP extrapolations)
+ * - AR(1) residuals + multi-year cycle for year-to-year variability
+ * - Optional hindcast with detection fade into the past
  *
  * Run: node scripts/generate-hazard-forecast.mjs
  */
@@ -9,159 +12,78 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  applyRenderCap,
+  calibrateStochastic,
+  dropIncompleteTail,
+  fitLogLinear,
+  mulberry32,
+  randn,
+  recentWindow,
+  simulateYearlyPath,
+  yearCounts,
+} from "./lib/yearly-path.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA = join(__dirname, "../public/data");
 const FORECAST_END_YEAR = 2100;
-const HIDDEN = 12;
-const EPOCHS = 4500;
-const LR = 0.01;
 
-/** Per-hazard render caps (catalogs are much smaller than quakes). */
 const CONFIG = {
   tsunami: {
     seed: 101,
     maxRenderPerYear: 80,
+    preferFromYear: 1980,
+    minGrowthLog: 0.0055,
     questions: [
-      "Proč model může předpovídat víc tsunami, i když geofyzika je stacionární?",
-      "Je růst detekce (mareografy, satelity), nebo skutečná aktivita?",
-      "Proč prostorový vzor zůstává u subdukčních zón i v roce 2100?",
+      "Proč model přidává meziroční šum, když trend je slabý?",
+      "Je nárůst po 1980 lepší detekce, nebo více tsunami?",
+      "Proč prostorový vzor zůstává u subdukčních zón?",
     ],
   },
   tornado: {
     seed: 202,
-    maxRenderPerYear: 400,
+    maxRenderPerYear: 450,
+    preferFromYear: 1950,
+    hindcastToYear: 1900,
+    pastFadePerYear: 0.985,
+    // SPC EF≥2 swings hard year-to-year — match catalog amplitude (peaks ~300+)
+    sigmaScale: 1.85,
+    cycleScale: 1.6,
+    sigmaCap: 0.50,
+    bandLo: 0.38,
+    bandHi: 2.2,
     questions: [
-      "Proč USA dominují i v predikci — data, nebo fyzika?",
-      "Jaký vliv má změna EF škály a lepší hlášení po roce 2000?",
-      "Co by se stalo při tréninku jen na letech 1990–současnost?",
+      "Proč SPC začíná 1950 — co hindcast do 1900 znamená?",
+      "Proč jsou roční počty tornád tak volatilní?",
+      "Je klesající trend reálný, nebo změna hlášení / EF škály?",
     ],
   },
-  hurricane: {
+  cyclone: {
     seed: 303,
-    maxRenderPerYear: 60,
+    maxRenderPerYear: 220,
+    preferFromYear: 1980,
+    // Satellite-era fit is almost flat — keep a clear pedagogical rise
+    minGrowthLog: 0.0045,
     questions: [
-      "EONET je satelitní éra — jaký bias to vnáší do extrapolace?",
-      "Proč hurikán ≠ tropická cyklóna v našem filtru titulů?",
-      "Je růst počtu jevů klima, nebo katalogová hustota?",
+      "Proč kotvíme trend na satelitní éře (od ~1980)?",
+      "Jaký vliv má meziroční AR(1) šum na „uvěřitelnost“?",
+      "Je mírný růst klima, nebo zbytek detection bias?",
+    ],
+  },
+  flood: {
+    seed: 404,
+    maxRenderPerYear: 420,
+    preferFromYear: 1985,
+    minGrowthLog: 0.006,
+    hindcastToYear: 1900,
+    pastFadePerYear: 0.975,
+    questions: [
+      "Proč hindcast do 1900 klesá (detection fade)?",
+      "Proč forecast drží podobnou volatilitu jako DFO katalog?",
+      "Jak se liší počet eventů od skutečných obětí?",
     ],
   },
 };
-
-function mulberry32(seed) {
-  let t = seed >>> 0;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function randn(rng) {
-  const u = Math.max(rng(), 1e-9);
-  const v = Math.max(rng(), 1e-9);
-  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
-}
-
-function yearCounts(events) {
-  const map = new Map();
-  for (const e of events) {
-    const y = new Date(e[4]).getUTCFullYear();
-    map.set(y, (map.get(y) || 0) + 1);
-  }
-  const years = [...map.keys()].sort((a, b) => a - b);
-  // Fill gaps with 0 so detection-bias climb is visible
-  const out = [];
-  for (let y = years[0]; y <= years[years.length - 1]; y++) {
-    out.push({ year: y, count: map.get(y) || 0 });
-  }
-  return out;
-}
-
-function yearFeature(year) {
-  return (year - 1900) / 50;
-}
-
-function relu(x) {
-  return x > 0 ? x : 0;
-}
-
-function createMlp(rng, hidden, logBias) {
-  const W1 = Array.from({ length: hidden }, () => randn(rng) * 0.35);
-  const b1 = Array.from({ length: hidden }, () => randn(rng) * 0.05);
-  const W2 = Array.from({ length: hidden }, () => randn(rng) * 0.35);
-  let b2 = logBias;
-
-  function forward(x) {
-    const h = new Array(hidden);
-    const pre = new Array(hidden);
-    for (let i = 0; i < hidden; i++) {
-      pre[i] = W1[i] * x + b1[i];
-      h[i] = relu(pre[i]);
-    }
-    let y = b2;
-    for (let i = 0; i < hidden; i++) y += W2[i] * h[i];
-    return { y, h, pre };
-  }
-
-  function train(xs, ys) {
-    for (let epoch = 0; epoch < EPOCHS; epoch++) {
-      let loss = 0;
-      const idx = xs.map((_, i) => i);
-      for (let i = idx.length - 1; i > 0; i--) {
-        const j = Math.floor(rng() * (i + 1));
-        [idx[i], idx[j]] = [idx[j], idx[i]];
-      }
-      for (const i of idx) {
-        const x = xs[i];
-        const target = ys[i];
-        const { y, h, pre } = forward(x);
-        const err = y - target;
-        loss += err * err;
-        const dy = 2 * err;
-        for (let j = 0; j < hidden; j++) {
-          const dH = pre[j] > 0 ? W2[j] * dy : 0;
-          W2[j] -= LR * dy * h[j];
-          W1[j] -= LR * dH * x;
-          b1[j] -= LR * dH;
-        }
-        b2 -= LR * dy;
-      }
-      if (epoch % 1500 === 0) {
-        console.log(`    epoch ${epoch} mse=${(loss / xs.length).toFixed(4)}`);
-      }
-    }
-  }
-
-  return { predict: (x) => forward(x).y, train };
-}
-
-function fitLogLinear(series) {
-  const n = series.length;
-  let sx = 0;
-  let sy = 0;
-  let sxx = 0;
-  let sxy = 0;
-  for (const r of series) {
-    const x = r.year;
-    const y = Math.log(Math.max(0.5, r.count));
-    sx += x;
-    sy += y;
-    sxx += x * x;
-    sxy += x * y;
-  }
-  const b = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-  const a = (sy - b * sx) / n;
-  return {
-    a,
-    b,
-    predict(year) {
-      return Math.exp(a + b * year);
-    },
-    growthPctPerYear: (Math.exp(b) - 1) * 100,
-  };
-}
 
 function clampLat(lat) {
   return Math.min(89.5, Math.max(-89.5, lat));
@@ -174,6 +96,40 @@ function wrapLon(lon) {
   return x;
 }
 
+function placeEvents(events, yearly, placeRng) {
+  const out = [];
+  for (const row of yearly) {
+    for (let i = 0; i < row.rendered; i++) {
+      const src = events[Math.floor(placeRng() * events.length)];
+      const [lon0, lat0, inten0, deaths0] = src;
+      const lat = clampLat(lat0 + randn(placeRng) * 1.5);
+      const lon = wrapLon(lon0 + randn(placeRng) * 1.5);
+      const intensity = Math.max(1, inten0 + randn(placeRng) * 0.25);
+      const deaths = Math.max(0, deaths0 * (0.7 + placeRng() * 0.6));
+      const day = Math.floor(placeRng() * 365);
+      const ms =
+        Date.UTC(row.year, 0, 1) +
+        day * 86400000 +
+        Math.floor(placeRng() * 86400000);
+      out.push([
+        Math.round(lon * 1000) / 1000,
+        Math.round(lat * 1000) / 1000,
+        Math.round(intensity * 100) / 100,
+        Math.round(deaths * 10) / 10,
+        ms,
+      ]);
+    }
+  }
+  out.sort((a, b) => a[4] - b[4]);
+  return out;
+}
+
+async function writePayload(name, suffix, payload) {
+  const file = `${name}-${suffix}.json`;
+  await writeFile(join(DATA, file), JSON.stringify(payload));
+  console.log(`  wrote ${payload.count} events → ${file}`);
+}
+
 async function forecastHazard(name) {
   const cfg = CONFIG[name];
   const hist = JSON.parse(await readFile(join(DATA, `${name}.json`), "utf8"));
@@ -183,106 +139,161 @@ async function forecastHazard(name) {
     return;
   }
 
-  const series = yearCounts(events);
+  const series = dropIncompleteTail(yearCounts(events));
   const y0 = series[0].year;
   const y1 = series[series.length - 1].year;
-  const meanCount =
-    series.reduce((s, r) => s + r.count, 0) / Math.max(1, series.length);
-
-  console.log(`\n=== ${name} (${events.length} events, ${y0}–${y1}) ===`);
+  const recent = recentWindow(series, cfg.preferFromYear, 45);
+  const loglin = fitLogLinear(recent);
+  const cal = calibrateStochastic(recent, loglin);
+  if (cfg.minGrowthLog != null) {
+    cal.growthLog = Math.max(cfg.minGrowthLog, cal.growthLog);
+    // Recompute absolute ceiling so the stronger drift can actually show
+    cal.countCeil = Math.max(
+      cal.countCeil,
+      cal.anchor * Math.exp(cal.growthLog * 85) * 1.4,
+    );
+  }
+  if (cfg.maxGrowthLog != null) {
+    cal.growthLog = Math.min(cfg.maxGrowthLog, cal.growthLog);
+  }
+  if (cfg.sigmaScale != null) {
+    const cap = cfg.sigmaCap ?? 0.45;
+    cal.sigma = Math.min(cap, cal.sigma * cfg.sigmaScale);
+  }
+  if (cfg.cycleScale != null) {
+    cal.cycleAmp = Math.min(0.28, cal.cycleAmp * cfg.cycleScale);
+  }
+  if (cfg.bandLo != null) cal.bandLo = cfg.bandLo;
+  if (cfg.bandHi != null) cal.bandHi = cfg.bandHi;
+  // Room for tornado-like spikes above recent mean
+  if (cfg.sigmaScale != null) {
+    const histMax = Math.max(...series.map((r) => r.count));
+    cal.countCeil = Math.max(cal.countCeil, cal.anchor * 2.9, histMax * 0.95);
+    cal.countFloor = Math.max(1, cal.anchor * 0.15);
+    // Slightly less AR persistence → sharper year-to-year jumps like SPC
+    cal.rho = Math.min(cal.rho, 0.22);
+  }
   const rng = mulberry32(cfg.seed);
-  const mlp = createMlp(rng, HIDDEN, Math.log(Math.max(1, meanCount)));
-  const xs = series.map((r) => yearFeature(r.year));
-  const ys = series.map((r) => Math.log(Math.max(0.5, r.count)));
-  mlp.train(xs, ys);
 
-  const loglin = fitLogLinear(series);
+  console.log(`\n=== ${name} (catalog ${y0}–${y1}, anchor window ${recent[0].year}–${recent.at(-1).year}) ===`);
   console.log(
-    `  log-linear growth ≈ ${loglin.growthPctPerYear.toFixed(2)} % / year`,
+    `  anchor≈${cal.anchor.toFixed(1)}  σ_log=${cal.sigma.toFixed(3)}  ρ=${cal.rho.toFixed(2)}  growth≈${(cal.growthLog * 100).toFixed(2)}%/yr  cycle=${cal.period.toFixed(1)}y`,
   );
 
-  const forecastStart = y1 + 1;
-  const yearly = [];
-  for (let year = forecastStart; year <= FORECAST_END_YEAR; year++) {
-    const mlpCount = Math.exp(mlp.predict(yearFeature(year)));
-    const linCount = loglin.predict(year);
-    const count = Math.max(
+  // ── Forward forecast ────────────────────────────────────────────────────
+  const forecastRaw = simulateYearlyPath({
+    startYear: y1 + 1,
+    endYear: FORECAST_END_YEAR,
+    anchorCount: cal.anchor,
+    cal,
+    rng,
+    direction: 1,
+  });
+  // Soft-start: blend first years toward last observed counts
+  const lastObs = series.slice(-5).map((r) => r.count);
+  const lastMean = lastObs.reduce((s, x) => s + x, 0) / lastObs.length;
+  for (let i = 0; i < Math.min(6, forecastRaw.length); i++) {
+    const w = 1 - (i + 1) / 7;
+    forecastRaw[i].count = Math.max(
       1,
-      Math.round(0.55 * mlpCount + 0.45 * linCount),
+      Math.round(w * lastMean + (1 - w) * forecastRaw[i].count),
     );
-    const rendered = Math.min(count, cfg.maxRenderPerYear);
-    yearly.push({
-      year,
-      count,
-      rendered,
-      deathScale: count / rendered,
-      mlp: Math.round(mlpCount),
-      logLinear: Math.round(linCount),
-    });
   }
+  const yearly = applyRenderCap(forecastRaw, cfg.maxRenderPerYear);
+  console.log("  forecast head:", yearly.slice(0, 3));
+  console.log("  forecast mid:", yearly[Math.floor(yearly.length / 2)]);
+  console.log("  forecast tail:", yearly.slice(-2));
 
-  console.log("  head:", yearly.slice(0, 3));
-  console.log("  tail:", yearly.slice(-2));
-
-  const placeRng = mulberry32(cfg.seed + 99);
-  const forecastEvents = [];
-  for (const row of yearly) {
-    for (let i = 0; i < row.rendered; i++) {
-      const src = events[Math.floor(placeRng() * events.length)];
-      const [lon0, lat0, inten0, deaths0] = src;
-      const lat = clampLat(lat0 + randn(placeRng) * 1.5);
-      const lon = wrapLon(lon0 + randn(placeRng) * 1.5);
-      const intensity = Math.max(
-        1,
-        inten0 + randn(placeRng) * 0.25,
-      );
-      const deaths = Math.max(0, deaths0 * (0.7 + placeRng() * 0.6));
-      const day = Math.floor(placeRng() * 365);
-      const ms =
-        Date.UTC(row.year, 0, 1) +
-        day * 86400000 +
-        Math.floor(placeRng() * 86400000);
-      forecastEvents.push([
-        Math.round(lon * 1000) / 1000,
-        Math.round(lat * 1000) / 1000,
-        Math.round(intensity * 100) / 100,
-        Math.round(deaths * 10) / 10,
-        ms,
-      ]);
-    }
-  }
-  forecastEvents.sort((a, b) => a[4] - b[4]);
-
-  const payload = {
+  const forecastEvents = placeEvents(events, yearly, mulberry32(cfg.seed + 99));
+  await writePayload(name, "forecast", {
     name: `${name}-forecast`,
-    source: `Pedagogical ${name} forecast — NOT scientific prediction`,
+    source: `Stochastic ${name} forecast — pedagogical, not operational`,
     purpose:
-      "Complex Systems: trained on full catalog yearly counts (detection bias included). Locations = bootstrap of historical events + jitter.",
+      "Believable yearly paths: recent-era anchor + mild growth + AR(1) noise + multi-year cycle. Spatial bootstrap of catalog events.",
     criticalQuestions: cfg.questions,
     renderCapPerYear: cfg.maxRenderPerYear,
     trainedOn: {
       minYear: y0,
       maxYear: y1,
-      years: series.length,
+      anchorWindow: [recent[0].year, recent.at(-1).year],
       events: events.length,
     },
     model: {
-      type: "ReLU-MLP + log-linear blend",
-      blend: "0.55 * MLP + 0.45 * log-linear",
-      logLinearGrowthPctPerYear: Number(loglin.growthPctPerYear.toFixed(3)),
+      type: "anchored-log-trend + AR(1) + multi-year cycle",
+      sigmaLog: Number(cal.sigma.toFixed(4)),
+      ar1Rho: Number(cal.rho.toFixed(3)),
+      cycleYears: Number(cal.period.toFixed(2)),
+      cycleAmpLog: Number(cal.cycleAmp.toFixed(4)),
+      growthLogPerYear: Number(cal.growthLog.toFixed(5)),
+      rawLogLinearGrowthPct: Number(cal.loglinGrowthPct.toFixed(3)),
     },
     yearlyForecast: yearly,
-    forecastStartYear: forecastStart,
+    forecastStartYear: y1 + 1,
     forecastEndYear: FORECAST_END_YEAR,
     count: forecastEvents.length,
     fields: ["lon", "lat", "intensity", "deaths", "timeMs"],
     events: forecastEvents,
     generatedAt: new Date().toISOString(),
-  };
+  });
 
-  const out = join(DATA, `${name}-forecast.json`);
-  await writeFile(out, JSON.stringify(payload));
-  console.log(`  wrote ${forecastEvents.length} events → ${name}-forecast.json`);
+  // ── Hindcast ────────────────────────────────────────────────────────────
+  if (cfg.hindcastToYear != null && cfg.hindcastToYear < y0) {
+    const hindRaw = simulateYearlyPath({
+      startYear: cfg.hindcastToYear,
+      endYear: y0 - 1,
+      anchorCount: cal.anchor,
+      // No forward growth into the past — only detection fade + noise/cycle
+      cal: { ...cal, growthLog: 0 },
+      rng: mulberry32(cfg.seed + 11),
+      direction: -1,
+      pastFadePerYear: cfg.pastFadePerYear ?? 0.98,
+    });
+    // Soft-end near catalog start (match early observed mean)
+    const earlyMean =
+      series.slice(0, 5).reduce((s, r) => s + r.count, 0) /
+      Math.min(5, series.length);
+    for (let i = 0; i < Math.min(5, hindRaw.length); i++) {
+      const idx = hindRaw.length - 1 - i;
+      const w = 1 - (i + 1) / 6;
+      hindRaw[idx].count = Math.max(
+        1,
+        Math.round(w * earlyMean + (1 - w) * hindRaw[idx].count),
+      );
+    }
+
+    const hindYearly = applyRenderCap(hindRaw, cfg.maxRenderPerYear);
+    console.log("  hindcast head:", hindYearly.slice(0, 3));
+    console.log("  hindcast near catalog:", hindYearly.slice(-3));
+
+    const hindEvents = placeEvents(events, hindYearly, mulberry32(cfg.seed + 77));
+    await writePayload(name, "hindcast", {
+      name: `${name}-hindcast`,
+      source: `Stochastic ${name} hindcast — not a historical reconstruction`,
+      purpose:
+        "Fill pre-catalog years with faded + noisy paths so the layer does not pop in. Detection fade + AR(1)/cycle.",
+      criticalQuestions: cfg.questions,
+      renderCapPerYear: cfg.maxRenderPerYear,
+      trainedOn: {
+        minYear: y0,
+        maxYear: y1,
+        anchorWindow: [recent[0].year, recent.at(-1).year],
+        events: events.length,
+      },
+      model: {
+        type: "anchored-log-trend + AR(1) + cycle + past detection fade",
+        pastFadePerYear: cfg.pastFadePerYear ?? 0.98,
+        sigmaLog: Number(cal.sigma.toFixed(4)),
+        ar1Rho: Number(cal.rho.toFixed(3)),
+      },
+      yearlyForecast: hindYearly,
+      forecastStartYear: cfg.hindcastToYear,
+      forecastEndYear: y0 - 1,
+      count: hindEvents.length,
+      fields: ["lon", "lat", "intensity", "deaths", "timeMs"],
+      events: hindEvents,
+      generatedAt: new Date().toISOString(),
+    });
+  }
 }
 
 async function main() {

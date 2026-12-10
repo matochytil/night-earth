@@ -1,18 +1,23 @@
 /**
  * Fetch hazard catalogs for the globe:
- *  - Tsunami  → NOAA NCEI Global Historical Tsunami Database (EONET has none)
- *  - Tornado  → NOAA SPC actual tornadoes (EONET ≈ empty)
- *  - Hurricane→ NASA EONET severeStorms filtered by title (hurricane / typhoon)
+ *  - Tsunami  → NOAA NCEI Global Historical Tsunami Database
+ *  - Tornado  → NOAA SPC actual tornadoes
+ *  - Cyclone  → IBTrACS (replaces EONET hurricanes — no duplication)
+ *  - Flood    → NASA EONET floods
  *
  * Compact event: [lon, lat, intensity, deaths, timeMs]
- * intensity is a visual proxy (water height m / EF / storm class).
  *
  * Run: node scripts/fetch-hazards.mjs
+ * Optional: node scripts/fetch-hazards.mjs cyclone flood
  */
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
+import readline from "node:readline";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA = join(__dirname, "../public/data");
@@ -236,108 +241,165 @@ function expectedTornadoDeaths(ef) {
   return 0.3 * Math.pow(10, Math.max(0, ef - 2));
 }
 
-// ─── Hurricanes (EONET) ────────────────────────────────────────────────────
+// ─── Tropical cyclones (IBTrACS) ───────────────────────────────────────────
 
-function classifyStormTitle(title) {
-  const t = title || "";
-  if (/tornado/i.test(t)) return null; // handled by SPC
-  if (/hurricane/i.test(t)) return { kind: "hurricane", intensity: 4.5 };
-  if (/super\s*typhoon/i.test(t)) return { kind: "hurricane", intensity: 5.2 };
-  if (/typhoon/i.test(t)) return { kind: "hurricane", intensity: 4.5 };
-  return null; // tropical cyclones / storms deferred
+const IBTRACS_URL =
+  "https://www.ncei.noaa.gov/data/international-best-track-archive-for-climate-stewardship-ibtracs/v04r01/access/csv/ibtracs.ALL.list.v04r01.csv";
+const IBTRACS_MIN_YEAR = 1900;
+/** Keep tropical-storm strength and above (≈34 kt). */
+const IBTRACS_MIN_WIND_KT = 34;
+
+/** Pedagogical fatality prior from peak wind (not EM-DAT). */
+function expectedCycloneDeaths(windKt) {
+  if (windKt < 34) return 2;
+  if (windKt < 64) return 20; // TS
+  if (windKt < 83) return 60; // Cat 1
+  if (windKt < 96) return 120;
+  if (windKt < 113) return 350;
+  if (windKt < 137) return 900;
+  return 3500; // Cat 5-ish teaching prior (still << Bhola-scale outliers)
 }
 
-function geomToLonLat(geometry) {
-  if (!geometry) return null;
-  // EONET: geometry is array of {date, type, coordinates}
-  const list = Array.isArray(geometry) ? geometry : [geometry];
-  for (const g of list) {
-    if (!g) continue;
-    if (g.type === "Point" && Array.isArray(g.coordinates)) {
-      const [lon, lat] = g.coordinates;
-      if (Number.isFinite(lon) && Number.isFinite(lat)) return [lon, lat];
-    }
-    if (g.type === "Polygon" && Array.isArray(g.coordinates?.[0])) {
-      const ring = g.coordinates[0];
-      let sx = 0;
-      let sy = 0;
-      let n = 0;
-      for (const pt of ring) {
-        if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
-          sx += pt[0];
-          sy += pt[1];
-          n++;
+function windToIntensity(windKt) {
+  return Math.min(9, 1.5 + windKt / 28);
+}
+
+/**
+ * Stream IBTrACS ALL CSV (~330MB) without writing it to disk.
+ * One globe point per storm = location at peak wind.
+ */
+async function fetchCyclones() {
+  console.log("  Streaming IBTrACS ALL (large CSV, may take a few minutes)…");
+  const res = await fetch(IBTRACS_URL, { headers: { "User-Agent": UA } });
+  if (!res.ok || !res.body) {
+    throw new Error(`IBTrACS ${res.status}`);
+  }
+
+  const input = Readable.fromWeb(res.body);
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+
+  let header = null;
+  let idx = null;
+  let lineNo = 0;
+  /** @type {Map<string, {lon:number,lat:number,wind:number,timeMs:number}>} */
+  const storms = new Map();
+
+  for await (const line of rl) {
+    lineNo++;
+    if (lineNo === 1) {
+      header = parseCsvLine(line).map((h) => h.trim());
+      const col = (...names) => {
+        for (const n of names) {
+          const i = header.indexOf(n);
+          if (i >= 0) return i;
         }
+        return -1;
+      };
+      idx = {
+        sid: col("SID"),
+        season: col("SEASON"),
+        iso: col("ISO_TIME"),
+        lat: col("LAT"),
+        lon: col("LON"),
+        wmo: col("WMO_WIND"),
+        usa: col("USA_WIND"),
+      };
+      if (idx.sid < 0 || idx.lat < 0 || idx.lon < 0 || idx.iso < 0) {
+        throw new Error(`IBTrACS missing columns: ${header.slice(0, 20)}`);
       }
-      if (n) return [sx / n, sy / n];
+      continue;
     }
-  }
-  return null;
-}
+    if (lineNo === 2) continue; // units row
 
-function firstEventTimeMs(ev) {
-  const geos = ev.geometry;
-  if (Array.isArray(geos) && geos[0]?.date) {
-    const t = Date.parse(geos[0].date);
-    if (Number.isFinite(t)) return t;
-  }
-  if (ev.closed) {
-    const t = Date.parse(ev.closed);
-    if (Number.isFinite(t)) return t;
-  }
-  return null;
-}
+    const cols = parseCsvLine(line);
+    const season = Number(cols[idx.season]);
+    if (!Number.isFinite(season) || season < IBTRACS_MIN_YEAR) continue;
 
-async function fetchHurricanes() {
-  // Pull all severe storms (open+closed); higher limit reaches late-1990s archive
-  const limit = 5000;
-  const url = `https://eonet.gsfc.nasa.gov/api/v3/events?category=severeStorms&status=all&limit=${limit}`;
-  const data = await fetchJson(url);
-  const list = data.events ?? [];
-  console.log(`  EONET severeStorms: ${list.length}`);
+    const lat = Number(cols[idx.lat]);
+    const lon = Number(cols[idx.lon]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
 
-  const events = [];
-  const seen = new Set();
+    const wmo = Number(cols[idx.wmo]);
+    const usa = Number(cols[idx.usa]);
+    const wind = Math.max(
+      Number.isFinite(wmo) ? wmo : 0,
+      Number.isFinite(usa) ? usa : 0,
+    );
+    if (wind < IBTRACS_MIN_WIND_KT) continue;
 
-  for (const ev of list) {
-    const cls = classifyStormTitle(ev.title);
-    if (!cls) continue;
-    const ll = geomToLonLat(ev.geometry);
-    if (!ll) continue;
-    const timeMs = firstEventTimeMs(ev);
+    const timeMs = Date.parse(cols[idx.iso]);
     if (!Number.isFinite(timeMs)) continue;
 
-    // Dedupe by title+year (EONET sometimes re-lists)
-    const key = `${ev.title}|${new Date(timeMs).getUTCFullYear()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const sid = cols[idx.sid];
+    const prev = storms.get(sid);
+    if (!prev || wind > prev.wind) {
+      storms.set(sid, { lon, lat, wind, timeMs });
+    }
 
-    const deaths = expectedHurricaneDeaths(cls.intensity);
-    events.push([
-      round3(ll[0]),
-      round3(ll[1]),
-      round3(cls.intensity),
-      deaths,
-      timeMs,
-    ]);
+    if (lineNo % 500_000 === 0) {
+      console.log(`  … ${lineNo.toLocaleString()} rows, ${storms.size} storms`);
+    }
   }
 
+  console.log(`  IBTrACS rows scanned: ${lineNo.toLocaleString()}`);
+
+  const events = [];
+  for (const s of storms.values()) {
+    events.push([
+      round3(s.lon),
+      round3(s.lat),
+      round3(windToIntensity(s.wind)),
+      expectedCycloneDeaths(s.wind),
+      s.timeMs,
+    ]);
+  }
   events.sort((a, b) => a[4] - b[4]);
+
   return {
-    name: "hurricane",
+    name: "cyclone",
     source: {
-      name: "NASA EONET v3 — severeStorms (Hurricane / Typhoon titles)",
-      api: "https://eonet.gsfc.nasa.gov/api/v3/events?category=severeStorms&status=all",
-      note: "Satellite-era catalog; tropical cyclones deferred to next pass.",
-      filter: "title matches Hurricane / Typhoon / Super Typhoon",
+      name: "NOAA NCEI IBTrACS v04r01",
+      url: IBTRACS_URL,
+      note: "Replaces EONET hurricane/typhoon layer to avoid duplication.",
+      filter: `SEASON≥${IBTRACS_MIN_YEAR}, peak wind≥${IBTRACS_MIN_WIND_KT} kt; one point per SID at max wind`,
     },
     events,
   };
 }
 
-function expectedHurricaneDeaths(intensity) {
-  // Rough global mean fatalities per named major storm (teaching prior)
-  return 40 * Math.pow(10, (intensity - 4) * 0.8);
+// ─── Floods (DFO) ──────────────────────────────────────────────────────────
+
+/**
+ * DFO Global Flood Records (1985–2023+) via Zenodo — replaces thin EONET floods.
+ * Downloads GeoPackage, then Python converts extents → centroids + fatalities.
+ */
+async function fetchFloods() {
+  const gpkgUrl =
+    "https://zenodo.org/records/19288171/files/Global_Flood_Records.gpkg?download=1";
+  const gpkgPath = join(DATA, "_dfo_floods.gpkg");
+  console.log("  Downloading DFO Global Flood Records (Zenodo)…");
+  const res = await fetch(gpkgUrl, { headers: { "User-Agent": UA } });
+  if (!res.ok) throw new Error(`DFO gpkg ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  await writeFile(gpkgPath, buf);
+  console.log(`  saved ${(buf.length / 1e6).toFixed(1)} MB → _dfo_floods.gpkg`);
+
+  const py = join(__dirname, "convert-dfo-floods.py");
+  const run = spawnSync("python", [py], {
+    cwd: join(__dirname, ".."),
+    encoding: "utf8",
+  });
+  if (run.stdout) process.stdout.write(run.stdout);
+  if (run.stderr) process.stderr.write(run.stderr);
+  if (run.status !== 0) {
+    throw new Error("convert-dfo-floods.py failed");
+  }
+
+  const outPath = join(DATA, "flood.json");
+  if (!existsSync(outPath)) throw new Error("flood.json was not written");
+  // Already written by Python — return a stub so main skips double-write
+  return null;
 }
 
 // ─── Main ──────────────────────────────────────────────────────────────────
@@ -365,18 +427,26 @@ async function writeDataset(ds) {
 
 async function main() {
   await mkdir(DATA, { recursive: true });
+  const only = new Set(process.argv.slice(2).map((s) => s.toLowerCase()));
+  const want = (name) => only.size === 0 || only.has(name);
 
-  console.log("Fetching tsunamis (NOAA NCEI)…");
-  const tsunami = await fetchTsunamis();
-  await writeDataset(tsunami);
-
-  console.log("Fetching tornadoes (SPC)…");
-  const tornado = await fetchTornadoes();
-  await writeDataset(tornado);
-
-  console.log("Fetching hurricanes (EONET)…");
-  const hurricane = await fetchHurricanes();
-  await writeDataset(hurricane);
+  if (want("tsunami")) {
+    console.log("Fetching tsunamis (NOAA NCEI)…");
+    await writeDataset(await fetchTsunamis());
+  }
+  if (want("tornado")) {
+    console.log("Fetching tornadoes (SPC)…");
+    await writeDataset(await fetchTornadoes());
+  }
+  if (want("cyclone")) {
+    console.log("Fetching tropical cyclones (IBTrACS)…");
+    await writeDataset(await fetchCyclones());
+  }
+  if (want("flood")) {
+    console.log("Fetching floods (DFO / Zenodo)…");
+    const flood = await fetchFloods();
+    if (flood) await writeDataset(flood);
+  }
 
   console.log("Done.");
 }
