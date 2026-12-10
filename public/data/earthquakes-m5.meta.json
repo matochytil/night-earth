@@ -1,0 +1,1 @@
+{"name":"earthquakes-m5","count":107790,"minTimeMs":-2208574800000,"maxTimeMs":1796868457210,"fields":["lon","lat","depthKm","mag","daySince1900"],"bytesPerEvent":20,"source":"USGS ANSS Comprehensive Catalog","model":null,"yearlyForecast":null,"criticalQuestions":null,"forecastStartYear":null,"forecastEndYear":null,"renderCapPerYear":null}
