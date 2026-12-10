@@ -7,6 +7,13 @@ import {
   loadQuakeMeta,
   type QuakeLayer,
 } from "./earthquakes";
+import {
+  createHazardLayerFromBin,
+  loadHazardBin,
+  loadHazardMeta,
+  type HazardKind,
+  type HazardLayer,
+} from "./hazards";
 import { formatPeople, worldPopulation } from "./population";
 import { createTimeline } from "./timeline";
 
@@ -22,8 +29,7 @@ app.innerHTML = `
   <div class="hud">
     <div class="hud__brand">Night Earth · Complex Systems</div>
     <div class="hud__title">
-      <h1>Seismic Memory</h1>
-      <p>M ≥ 5.0 · historie 1900→teď + pedagogická predikce →2100</p>
+      <h1>Hazard Memory</h1>
     </div>
     <div class="hud__stats" id="pop-stats">
       <div class="hud__pred-badge" id="pred-badge" hidden>PREDIKCE</div>
@@ -32,17 +38,35 @@ app.innerHTML = `
         <span class="hud__stat-value" id="stat-alive">—</span>
       </div>
       <div class="hud__stat">
-        <span class="hud__stat-label">Odhad obětí od 1900</span>
+        <span class="hud__stat-label">Odhad obětí (aktivní vrstvy)</span>
         <span class="hud__stat-value hud__stat-value--deaths" id="stat-deaths">—</span>
       </div>
       <div class="hud__stat">
         <span class="hud__stat-label">Podíl obětí z populace</span>
         <span class="hud__stat-value" id="stat-share">—</span>
       </div>
-      <div class="hud__stat-note">Oběti ≈ hrubý model jen z M (ne PAGER)</div>
+    </div>
+    <div class="hud__layers" id="layer-toggles">
+      <div class="hud__legend-title">Vrstvy</div>
+      <label class="layer-toggle">
+        <input type="checkbox" data-layer="quakes" checked />
+        <i class="swatch swatch--m7"></i> Zemětřesení M≥5
+      </label>
+      <label class="layer-toggle">
+        <input type="checkbox" data-layer="tsunami" checked />
+        <i class="swatch swatch--tsunami"></i> Tsunami (vlny)
+      </label>
+      <label class="layer-toggle">
+        <input type="checkbox" data-layer="tornado" checked />
+        <i class="swatch swatch--tornado"></i> Tornáda EF≥2
+      </label>
+      <label class="layer-toggle">
+        <input type="checkbox" data-layer="hurricane" checked />
+        <i class="swatch swatch--hurricane"></i> Hurikány / tajfuny
+      </label>
     </div>
     <div class="hud__legend">
-      <div class="hud__legend-title">Magnituda</div>
+      <div class="hud__legend-title">Magnituda (zemětřesení)</div>
       <div class="hud__swatches">
         <span><i class="swatch swatch--m5"></i> M 5</span>
         <span><i class="swatch swatch--m6"></i> M 6</span>
@@ -51,7 +75,7 @@ app.innerHTML = `
       </div>
       <div class="hud__legend-note">Velikost ∝ délka ruptury · 10^(0.5·M)</div>
     </div>
-    <div class="hud__hint">Drag · Scroll · Timeline</div>
+    <div class="hud__hint">Drag · Scroll · Timeline · Vrstvy</div>
     <div class="hud__timeline" id="timeline-root"></div>
   </div>
 `;
@@ -63,6 +87,7 @@ const statAlive = document.querySelector<HTMLSpanElement>("#stat-alive");
 const statDeaths = document.querySelector<HTMLSpanElement>("#stat-deaths");
 const statShare = document.querySelector<HTMLSpanElement>("#stat-share");
 const predBadge = document.querySelector<HTMLDivElement>("#pred-badge");
+const layerToggles = document.querySelector<HTMLDivElement>("#layer-toggles");
 
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -183,6 +208,9 @@ earthGroup.add(createSoftBackGlow());
 let timeline: ReturnType<typeof createTimeline> | null = null;
 let observedLayer: QuakeLayer | null = null;
 let forecastLayer: QuakeLayer | null = null;
+let quakesEnabled = true;
+type HazardBundle = { observed?: HazardLayer; forecast?: HazardLayer };
+const hazardLayers: Partial<Record<HazardKind, HazardBundle>> = {};
 let nowMs = Date.now();
 
 function yieldToBrowser(): Promise<void> {
@@ -193,21 +221,55 @@ function setStatus(text: string) {
   if (loadingLabel) loadingLabel.textContent = text;
 }
 
+function eachHazardLayer(cb: (layer: HazardLayer) => void) {
+  for (const bundle of Object.values(hazardLayers)) {
+    if (!bundle) continue;
+    if (bundle.observed) cb(bundle.observed);
+    if (bundle.forecast) cb(bundle.forecast);
+  }
+}
+
+function setQuakeVisible(on: boolean) {
+  quakesEnabled = on;
+  if (observedLayer) observedLayer.points.visible = on;
+  if (forecastLayer) forecastLayer.points.visible = on;
+}
+
+function setHazardVisible(kind: HazardKind, on: boolean) {
+  const bundle = hazardLayers[kind];
+  bundle?.observed?.setEnabled(on);
+  bundle?.forecast?.setEnabled(on);
+}
+
 function refreshQuakes(timeMs: number) {
   observedLayer?.setTimeCursor(timeMs);
   forecastLayer?.setTimeCursor(timeMs);
-  const obsN = observedLayer?.getVisibleCount(timeMs) ?? 0;
-  const fcstN = forecastLayer?.getVisibleCount(timeMs) ?? 0;
-  const inFuture = timeMs > nowMs;
-  timeline?.setCountLabel(
-    inFuture
-      ? `${fcstN.toLocaleString("cs-CZ")} jevů v okně`
-      : `${obsN.toLocaleString("cs-CZ")} jevů v okně`,
-  );
+  eachHazardLayer((layer) => layer.setTimeCursor(timeMs));
 
-  const deaths =
-    (observedLayer?.getCumulativeDeaths(timeMs) ?? 0) +
-    (forecastLayer?.getCumulativeDeaths(timeMs) ?? 0);
+  const obsN = quakesEnabled
+    ? (observedLayer?.getVisibleCount(timeMs) ?? 0)
+    : 0;
+  const fcstN = quakesEnabled
+    ? (forecastLayer?.getVisibleCount(timeMs) ?? 0)
+    : 0;
+  let hazardN = 0;
+  eachHazardLayer((layer) => {
+    hazardN += layer.getVisibleCount(timeMs);
+  });
+  const inFuture = timeMs > nowMs;
+  const windowN = inFuture ? fcstN + hazardN : obsN + hazardN;
+  timeline?.setCountLabel(`${windowN.toLocaleString("cs-CZ")} jevů v okně`);
+
+  let deaths = 0;
+  if (quakesEnabled) {
+    deaths +=
+      (observedLayer?.getCumulativeDeaths(timeMs) ?? 0) +
+      (forecastLayer?.getCumulativeDeaths(timeMs) ?? 0);
+  }
+  eachHazardLayer((layer) => {
+    deaths += layer.getCumulativeDeaths(timeMs);
+  });
+
   const pop = worldPopulation(timeMs);
   if (statAlive) statAlive.textContent = formatPeople(pop);
   if (statDeaths) statDeaths.textContent = formatPeople(deaths);
@@ -216,6 +278,18 @@ function refreshQuakes(timeMs: number) {
   }
   if (predBadge) predBadge.hidden = !inFuture;
 }
+
+layerToggles?.addEventListener("change", (ev) => {
+  const input = ev.target as HTMLInputElement | null;
+  if (!input || input.type !== "checkbox") return;
+  const key = input.dataset.layer;
+  const on = input.checked;
+  if (key === "quakes") setQuakeVisible(on);
+  else if (key === "tsunami" || key === "tornado" || key === "hurricane") {
+    setHazardVisible(key, on);
+  }
+  if (timeline) refreshQuakes(timeline.getTime());
+});
 
 async function bootstrap() {
   setStatus("Loading earth texture…");
@@ -262,10 +336,14 @@ async function bootstrap() {
   let maxTime = observedLayer.maxTime;
   const minTime = observedLayer.minTime;
 
+  // Start near "now" so tsunami / tornado / hurricane layers are actually visible
+  // (they are sparse or absent in early 1900s).
+  const initialTime = Math.min(nowMs, maxTime);
+
   timeline = createTimeline({
     minTime,
     maxTime,
-    initialTime: minTime,
+    initialTime,
     playthroughSeconds: 420,
     startPlaying: false,
   });
@@ -288,28 +366,64 @@ async function bootstrap() {
     forecastLayer.points.rotation.y = Math.PI;
     earthGroup.add(forecastLayer.points);
     maxTime = Math.max(maxTime, forecastLayer.maxTime);
+    void fcstMeta;
+    void obsMeta;
+  } catch (err) {
+    console.warn("Forecast skipped:", err);
+    forecastLayer = null;
+  }
 
-    // Recreate timeline with extended future range, keep current scrub position
-    const t = timeline.getTime();
+  const hazardKinds: HazardKind[] = ["tsunami", "tornado", "hurricane"];
+  for (const kind of hazardKinds) {
+    const bundle: HazardBundle = {};
+    try {
+      setStatus(`Loading ${kind}…`);
+      const bin = await loadHazardBin(`/data/${kind}.bin`);
+      await yieldToBrowser();
+      const layer = createHazardLayerFromBin(bin, kind);
+      layer.root.rotation.y = Math.PI;
+      earthGroup.add(layer.root);
+      bundle.observed = layer;
+      maxTime = Math.max(maxTime, layer.maxTime);
+    } catch (err) {
+      console.warn(`${kind} layer skipped:`, err);
+    }
+
+    try {
+      setStatus(`Loading ${kind} forecast…`);
+      const [meta, bin] = await Promise.all([
+        loadHazardMeta(`/data/${kind}-forecast.meta.json`),
+        loadHazardBin(`/data/${kind}-forecast.bin`),
+      ]);
+      await yieldToBrowser();
+      const layer = createHazardLayerFromBin(bin, kind, { forecast: true });
+      if (meta.yearlyForecast) layer.applyDeathScales(meta.yearlyForecast);
+      layer.root.rotation.y = Math.PI;
+      earthGroup.add(layer.root);
+      bundle.forecast = layer;
+      maxTime = Math.max(maxTime, layer.maxTime);
+    } catch (err) {
+      console.warn(`${kind} forecast skipped:`, err);
+    }
+
+    if (bundle.observed || bundle.forecast) hazardLayers[kind] = bundle;
+  }
+
+  // Recreate timeline with full range; keep scrub near the present
+  if (timeline) {
     timeline.element.remove();
     timeline = createTimeline({
       minTime,
       maxTime,
-      initialTime: Math.min(t, maxTime),
+      initialTime: Math.min(nowMs, maxTime),
       playthroughSeconds: 420,
       startPlaying: false,
     });
     timeline.onChange(refreshQuakes);
     refreshQuakes(timeline.getTime());
     timelineRoot?.appendChild(timeline.element);
-    void fcstMeta;
-    void obsMeta;
-    setStatus("Ready.");
-  } catch (err) {
-    console.warn("Forecast skipped:", err);
-    forecastLayer = null;
-    setStatus("Historie načtená · forecast se nepodařil načíst");
   }
+  setStatus("Ready.");
 }
 
 bootstrap().catch((err) => {
@@ -328,6 +442,10 @@ window.addEventListener("resize", () => {
     (layer.points.material as THREE.ShaderMaterial).uniforms.uPixelRatio.value =
       pr;
   }
+  eachHazardLayer((layer) => {
+    (layer.points.material as THREE.ShaderMaterial).uniforms.uPixelRatio.value =
+      pr;
+  });
 });
 
 const timer = new THREE.Timer();

@@ -8,9 +8,13 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "fetch:quakes": "node scripts/fetch-earthquakes.mjs",
+    "fetch:hazards": "node scripts/fetch-hazards.mjs",
     "forecast": "node scripts/generate-forecast.mjs",
+    "forecast:hazards": "node scripts/generate-hazard-forecast.mjs",
     "pack": "node scripts/pack-bin.mjs",
-    "data": "node scripts/fetch-earthquakes.mjs && node scripts/generate-forecast.mjs && node scripts/pack-bin.mjs"
+    "pack:hazards": "node scripts/pack-hazards.mjs",
+    "data": "node scripts/fetch-earthquakes.mjs && node scripts/generate-forecast.mjs && node scripts/pack-bin.mjs",
+    "data:hazards": "node scripts/fetch-hazards.mjs && node scripts/generate-hazard-forecast.mjs && node scripts/pack-hazards.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",

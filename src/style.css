@@ -28,6 +28,7 @@ canvas {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
 }
 
 .hud {
@@ -70,9 +71,37 @@ canvas {
   color: rgba(170, 190, 230, 0.5);
 }
 
+.hud__layers {
+  position: absolute;
+  top: 9.2rem;
+  left: 1.75rem;
+  width: max-content;
+  max-width: min(16rem, calc(100vw - 3rem));
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  pointer-events: none;
+  font-size: 0.72rem;
+  color: rgba(170, 190, 230, 0.7);
+}
+
+.layer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.layer-toggle input {
+  accent-color: #7aa2ff;
+  cursor: pointer;
+}
+
 .hud__legend {
   position: absolute;
-  top: 9.5rem;
+  top: 18.5rem;
   left: 1.75rem;
   text-align: left;
   font-size: 0.72rem;
@@ -125,6 +154,21 @@ canvas {
 .swatch--m8 {
   background: #73050a;
   color: #73050a;
+}
+
+.swatch--tsunami {
+  background: #40d9f2;
+  color: #40d9f2;
+}
+
+.swatch--tornado {
+  background: #d973ff;
+  color: #d973ff;
+}
+
+.swatch--hurricane {
+  background: #ff598c;
+  color: #ff598c;
 }
 
 .hud__legend-note {
@@ -339,10 +383,19 @@ canvas {
     right: 1.1rem;
   }
 
+  .hud__layers {
+    left: 1.1rem;
+    right: auto;
+    top: auto;
+    bottom: 12.5rem;
+    width: max-content;
+  }
+
   .hud__legend {
     top: auto;
     bottom: 7.2rem;
     text-align: left;
+    display: none;
   }
 
   .hud__swatches {
