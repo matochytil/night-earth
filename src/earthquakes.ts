@@ -22,6 +22,8 @@ export interface QuakeMeta {
 export interface QuakeLayer {
   points: THREE.Points;
   setTimeCursor: (timeMs: number) => void;
+  /** How long an event stays visible after its start (presentation vs estimated real). */
+  setVisibleWindowMs: (windowMs: number) => void;
   getVisibleCount: (timeMs: number) => number;
   /** Cumulative expected deaths for all events with time ≤ timeMs */
   getCumulativeDeaths: (timeMs: number) => number;
@@ -38,7 +40,13 @@ export interface QuakeLayer {
 }
 
 const DEG = Math.PI / 180;
-const VISIBLE_WINDOW_MS = 0.75 * 365.25 * 24 * 60 * 60 * 1000;
+/** Presentation: keep quakes on screen long enough to read the globe. */
+export const QUAKE_WINDOW_PRESENTATION_MS = 0.75 * 365.25 * 24 * 60 * 60 * 1000;
+/**
+ * Estimated real-ish visibility: strong shaking / immediate aftermath
+ * (rupture itself is minutes; pedagogic window ~1 day).
+ */
+export const QUAKE_WINDOW_ESTIMATED_MS = 1 * 24 * 60 * 60 * 1000;
 const SURFACE_RADIUS = 1.008;
 const DAY_MS = 86_400_000;
 const TIME_ORIGIN_MS = Date.UTC(1900, 0, 1);
@@ -177,7 +185,7 @@ export function createQuakeLayerFromBin(
     uniforms: {
       uMap: { value: createDiscTexture() },
       uTimeCursor: { value: toDay(minTime) },
-      uWindowDays: { value: VISIBLE_WINDOW_MS / DAY_MS },
+      uWindowDays: { value: QUAKE_WINDOW_PRESENTATION_MS / DAY_MS },
       uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
       uM5Pixels: { value: 2.8 },
     },
@@ -262,14 +270,20 @@ export function createQuakeLayerFromBin(
   points.frustumCulled = false;
   points.renderOrder = kind === "forecast" ? 3 : 2;
 
+  let windowMs = QUAKE_WINDOW_PRESENTATION_MS;
+
   return {
     points,
     setTimeCursor(timeMs: number) {
       material.uniforms.uTimeCursor.value = toDay(timeMs);
     },
+    setVisibleWindowMs(ms: number) {
+      windowMs = Math.max(DAY_MS * 0.01, ms);
+      material.uniforms.uWindowDays.value = windowMs / DAY_MS;
+    },
     getVisibleCount(timeMs: number) {
       const end = upperBound(timeMsArr, timeMs);
-      const windowStart = timeMs - VISIBLE_WINDOW_MS;
+      const windowStart = timeMs - windowMs;
       const start = upperBound(timeMsArr, windowStart);
       return end - start;
     },
@@ -293,7 +307,9 @@ export function createQuakeLayerFromBin(
     minTime,
     maxTime,
     count,
-    windowMs: VISIBLE_WINDOW_MS,
+    get windowMs() {
+      return windowMs;
+    },
     kind,
     dispose() {
       geometry.dispose();

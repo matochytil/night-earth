@@ -5,21 +5,24 @@ import {
   createQuakeLayerFromBin,
   loadQuakeBin,
   loadQuakeMeta,
+  QUAKE_WINDOW_ESTIMATED_MS,
+  QUAKE_WINDOW_PRESENTATION_MS,
   type QuakeLayer,
 } from "./earthquakes";
 import {
   createHazardLayerFromBin,
+  HAZARD_WINDOW_ESTIMATED_MS,
+  HAZARD_WINDOW_PRESENTATION_MS,
   loadHazardBin,
   loadHazardMeta,
   type HazardKind,
   type HazardLayer,
 } from "./hazards";
-import {
-  FORECAST_MODELS,
-  type ForecastModelId,
-} from "./models";
 import { formatPeople, worldPopulation } from "./population";
 import { createTimeline } from "./timeline";
+
+type ForecastModelId = "believable" | "legacy";
+type DurationMode = "presentation" | "estimated";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) {
@@ -73,19 +76,27 @@ app.innerHTML = `
         <i class="swatch swatch--flood"></i> Povodně (DFO)
       </label>
     </div>
-    <div class="hud__models" id="model-toggles">
-      <div class="hud__legend-title">Predikce →2100</div>
-      <label class="layer-toggle">
-        <input type="radio" name="pred-model" value="believable" checked />
-        Uvěřitelný (AR·cyklus)
-      </label>
-      <label class="layer-toggle">
-        <input type="radio" name="pred-model" value="legacy" />
-        Extrémní (MLP / bias)
-      </label>
-      <button type="button" class="hud__model-info" id="model-info-btn">
-        Jak vznikly predikce?
-      </button>
+    <div class="hud__right-stack">
+      <div class="hud__models hud__models--duration" id="duration-toggles" role="group" aria-label="Délka jevu">
+        <label class="model-switch__opt">
+          <input type="radio" name="duration-mode" value="presentation" checked />
+          <span>Okno: prezentace</span>
+        </label>
+        <label class="model-switch__opt">
+          <input type="radio" name="duration-mode" value="estimated" />
+          <span>Okno: odhad</span>
+        </label>
+      </div>
+      <div class="hud__models" id="model-toggles" role="group" aria-label="Predikční model">
+        <label class="model-switch__opt">
+          <input type="radio" name="pred-model" value="believable" />
+          <span>Model 1</span>
+        </label>
+        <label class="model-switch__opt">
+          <input type="radio" name="pred-model" value="legacy" checked />
+          <span>Model 2</span>
+        </label>
+      </div>
     </div>
     <div class="hud__legend">
       <div class="hud__legend-title">Magnituda (zemětřesení)</div>
@@ -100,12 +111,6 @@ app.innerHTML = `
     <div class="hud__hint">Drag · Scroll · Timeline · Vrstvy · Predikce</div>
     <div class="hud__timeline" id="timeline-root"></div>
   </div>
-  <aside class="model-panel" id="model-panel" hidden>
-    <div class="model-panel__card">
-      <button type="button" class="model-panel__close" id="model-panel-close" aria-label="Zavřít">×</button>
-      <div class="model-panel__body" id="model-panel-body"></div>
-    </div>
-  </aside>
 `;
 
 const loadingEl = document.querySelector<HTMLDivElement>("#loading");
@@ -117,10 +122,7 @@ const statShare = document.querySelector<HTMLSpanElement>("#stat-share");
 const predBadge = document.querySelector<HTMLDivElement>("#pred-badge");
 const layerToggles = document.querySelector<HTMLDivElement>("#layer-toggles");
 const modelToggles = document.querySelector<HTMLDivElement>("#model-toggles");
-const modelInfoBtn = document.querySelector<HTMLButtonElement>("#model-info-btn");
-const modelPanel = document.querySelector<HTMLElement>("#model-panel");
-const modelPanelBody = document.querySelector<HTMLDivElement>("#model-panel-body");
-const modelPanelClose = document.querySelector<HTMLButtonElement>("#model-panel-close");
+const durationToggles = document.querySelector<HTMLDivElement>("#duration-toggles");
 
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -243,7 +245,8 @@ let observedLayer: QuakeLayer | null = null;
 let forecastLayerBelievable: QuakeLayer | null = null;
 let forecastLayerLegacy: QuakeLayer | null = null;
 let quakesEnabled = true;
-let forecastModel: ForecastModelId = "believable";
+let forecastModel: ForecastModelId = "legacy";
+let durationMode: DurationMode = "presentation";
 const hazardEnabled: Record<HazardKind, boolean> = {
   tsunami: true,
   tornado: true,
@@ -289,6 +292,29 @@ function eachHazardLayer(cb: (layer: HazardLayer) => void) {
   }
 }
 
+function applyDurationWindows() {
+  const quakeMs =
+    durationMode === "estimated"
+      ? QUAKE_WINDOW_ESTIMATED_MS
+      : QUAKE_WINDOW_PRESENTATION_MS;
+  observedLayer?.setVisibleWindowMs(quakeMs);
+  forecastLayerBelievable?.setVisibleWindowMs(quakeMs);
+  forecastLayerLegacy?.setVisibleWindowMs(quakeMs);
+
+  for (const kind of Object.keys(hazardEnabled) as HazardKind[]) {
+    const bundle = hazardLayers[kind];
+    if (!bundle) continue;
+    const ms =
+      durationMode === "estimated"
+        ? HAZARD_WINDOW_ESTIMATED_MS[kind]
+        : HAZARD_WINDOW_PRESENTATION_MS;
+    bundle.observed?.setVisibleWindowMs(ms);
+    bundle.hindcast?.setVisibleWindowMs(ms);
+    bundle.forecastBelievable?.setVisibleWindowMs(ms);
+    bundle.forecastLegacy?.setVisibleWindowMs(ms);
+  }
+}
+
 function applyLayerVisibility() {
   if (observedLayer) observedLayer.points.visible = quakesEnabled;
   if (forecastLayerBelievable) {
@@ -310,41 +336,6 @@ function applyLayerVisibility() {
     );
     bundle.forecastLegacy?.setEnabled(on && forecastModel === "legacy");
   }
-}
-
-function renderModelPanel() {
-  if (!modelPanelBody) return;
-  const doc = FORECAST_MODELS[forecastModel];
-  const other =
-    FORECAST_MODELS[forecastModel === "believable" ? "legacy" : "believable"];
-  modelPanelBody.innerHTML = `
-    <p class="model-panel__eyebrow">Predikční model</p>
-    <h2>${doc.title}</h2>
-    <p class="model-panel__blurb">${doc.blurb}</p>
-    <h3>Jak jsme to dělali</h3>
-    <ul>${doc.how.map((x) => `<li>${x}</li>`).join("")}</ul>
-    <h3>Zdroje dat</h3>
-    <ul class="model-panel__sources">
-      ${doc.sources
-        .map(
-          (s) =>
-            `<li><strong>${s.hazard}</strong> — ${s.catalog}<br/><span>${s.note}</span></li>`,
-        )
-        .join("")}
-    </ul>
-    <h3>Otázky kritického myšlení</h3>
-    <ol class="model-panel__qs">${doc.questions.map((q) => `<li>${q}</li>`).join("")}</ol>
-    <p class="model-panel__compare">Pro srovnání zapni <strong>${other.shortLabel}</strong> a posuň timeline za dnešek.</p>
-  `;
-}
-
-function openModelPanel() {
-  renderModelPanel();
-  if (modelPanel) modelPanel.hidden = false;
-}
-
-function closeModelPanel() {
-  if (modelPanel) modelPanel.hidden = true;
 }
 
 function refreshQuakes(timeMs: number) {
@@ -397,7 +388,7 @@ function refreshQuakes(timeMs: number) {
   if (predBadge) {
     predBadge.hidden = !inFuture;
     predBadge.textContent =
-      forecastModel === "legacy" ? "PREDIKCE · MLP" : "PREDIKCE · AR";
+      forecastModel === "legacy" ? "PREDIKCE · MODEL 2" : "PREDIKCE · MODEL 1";
   }
 }
 
@@ -424,14 +415,15 @@ modelToggles?.addEventListener("change", (ev) => {
   if (!input || input.type !== "radio" || input.name !== "pred-model") return;
   forecastModel = input.value as ForecastModelId;
   applyLayerVisibility();
-  if (!modelPanel?.hidden) renderModelPanel();
   if (timeline) refreshQuakes(timeline.getTime());
 });
 
-modelInfoBtn?.addEventListener("click", () => openModelPanel());
-modelPanelClose?.addEventListener("click", () => closeModelPanel());
-modelPanel?.addEventListener("click", (ev) => {
-  if (ev.target === modelPanel) closeModelPanel();
+durationToggles?.addEventListener("change", (ev) => {
+  const input = ev.target as HTMLInputElement | null;
+  if (!input || input.type !== "radio" || input.name !== "duration-mode") return;
+  durationMode = input.value as DurationMode;
+  applyDurationWindows();
+  if (timeline) refreshQuakes(timeline.getTime());
 });
 
 async function bootstrap() {
@@ -593,6 +585,7 @@ async function bootstrap() {
     }
   }
 
+  applyDurationWindows();
   applyLayerVisibility();
 
   // Recreate timeline with full range; keep scrub near the present

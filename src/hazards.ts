@@ -23,6 +23,7 @@ export interface HazardLayer {
   root: THREE.Object3D;
   points: THREE.Points;
   setTimeCursor: (timeMs: number) => void;
+  setVisibleWindowMs: (windowMs: number) => void;
   setEnabled: (on: boolean) => void;
   isEnabled: () => boolean;
   getVisibleCount: (timeMs: number) => number;
@@ -36,10 +37,21 @@ export interface HazardLayer {
   dispose: () => void;
 }
 
-/** Longer window than quakes — hazard catalogs are much sparser year-to-year. */
-const VISIBLE_WINDOW_MS = 2.5 * 365.25 * 24 * 60 * 60 * 1000;
-/** Keep wave rings in sync with tsunami point visibility (same window). */
-const TSUNAMI_WAVE_WINDOW_MS = VISIBLE_WINDOW_MS;
+/** Presentation: long trails so sparse catalogs stay readable. */
+export const HAZARD_WINDOW_PRESENTATION_MS =
+  2.5 * 365.25 * 24 * 60 * 60 * 1000;
+
+/**
+ * Estimated characteristic durations (order-of-magnitude pedagogy).
+ * Not per-event catalog durations — most catalogs only store a start time.
+ */
+export const HAZARD_WINDOW_ESTIMATED_MS: Record<HazardKind, number> = {
+  tsunami: 2 * 24 * 60 * 60 * 1000, // ocean-crossing waves ~hours–~2 days
+  tornado: 2 * 60 * 60 * 1000, // typically minutes–~2 h path life
+  cyclone: 10 * 24 * 60 * 60 * 1000, // storm system ~days–~2 weeks
+  flood: 14 * 24 * 60 * 60 * 1000, // inundation often days–weeks
+};
+
 const SURFACE_RADIUS = 1.01;
 const WAVE_RADIUS = 1.012;
 const DAY_MS = 86_400_000;
@@ -104,6 +116,7 @@ function createTsunamiWaveRings(
 ): {
   lines: THREE.LineSegments;
   setTimeCursor: (timeMs: number) => void;
+  setVisibleWindowMs: (windowMs: number) => void;
   setEnabled: (on: boolean) => void;
   dispose: () => void;
 } {
@@ -194,7 +207,7 @@ function createTsunamiWaveRings(
     blending: THREE.AdditiveBlending,
     uniforms: {
       uTimeCursor: { value: 0 },
-      uWindowDays: { value: TSUNAMI_WAVE_WINDOW_MS / DAY_MS },
+      uWindowDays: { value: HAZARD_WINDOW_PRESENTATION_MS / DAY_MS },
       uColor: { value: new THREE.Vector3(0.35, 0.92, 1.0) },
       uEnabled: { value: 1 },
     },
@@ -277,6 +290,10 @@ function createTsunamiWaveRings(
     lines,
     setTimeCursor(timeMs: number) {
       material.uniforms.uTimeCursor.value = toDay(timeMs);
+    },
+    setVisibleWindowMs(windowMs: number) {
+      material.uniforms.uWindowDays.value =
+        Math.max(DAY_MS * 0.01, windowMs) / DAY_MS;
     },
     setEnabled(on: boolean) {
       material.uniforms.uEnabled.value = on ? 1 : 0;
@@ -369,7 +386,7 @@ export function createHazardLayerFromBin(
     uniforms: {
       uMap: { value: createDiscTexture() },
       uTimeCursor: { value: toDay(minTime) },
-      uWindowDays: { value: VISIBLE_WINDOW_MS / DAY_MS },
+      uWindowDays: { value: HAZARD_WINDOW_PRESENTATION_MS / DAY_MS },
       uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
       uBasePixels: { value: palette.basePixels },
       uColor: { value: new THREE.Vector3(...palette.rgb) },
@@ -467,6 +484,7 @@ export function createHazardLayerFromBin(
   }
 
   let enabled = true;
+  let windowMs = HAZARD_WINDOW_PRESENTATION_MS;
 
   return {
     kind,
@@ -475,6 +493,11 @@ export function createHazardLayerFromBin(
     setTimeCursor(timeMs: number) {
       material.uniforms.uTimeCursor.value = toDay(timeMs);
       waves?.setTimeCursor(timeMs);
+    },
+    setVisibleWindowMs(ms: number) {
+      windowMs = Math.max(DAY_MS * 0.01, ms);
+      material.uniforms.uWindowDays.value = windowMs / DAY_MS;
+      waves?.setVisibleWindowMs(windowMs);
     },
     setEnabled(on: boolean) {
       enabled = on;
@@ -487,7 +510,7 @@ export function createHazardLayerFromBin(
     getVisibleCount(timeMs: number) {
       if (!enabled) return 0;
       const end = upperBound(timeMsArr, timeMs);
-      const start = upperBound(timeMsArr, timeMs - VISIBLE_WINDOW_MS);
+      const start = upperBound(timeMsArr, timeMs - windowMs);
       return end - start;
     },
     getCumulativeDeaths(timeMs: number) {

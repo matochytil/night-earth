@@ -1,7 +1,8 @@
 /**
- * LEGACY / extreme pedagogical forecasts (MLP on full detection-biased series).
- * Writes *-forecast-legacy.json for comparison with the stochastic model.
+ * MODEL 2 pro hazardy (cyklóny, povodně) — stejný blend jako u zemětřesení:
+ *   N = 0.55 * exp(MLP) + 0.45 * exp(a + b*t)
  *
+ * Podrobnější komentáře: scripts/legacy-generate-mlp-quakes.mjs
  * Run: node scripts/legacy-generate-mlp-hazards.mjs
  */
 
@@ -274,6 +275,12 @@ async function forecastHazard(name) {
       logLinearGrowthPctPerYear: Number(loglin.growthPctPerYear.toFixed(3)),
       variant: "legacy-extreme",
     },
+    historicalFit: series.map((r) => ({
+      year: r.year,
+      observed: r.count,
+      mlp: Math.round(Math.exp(mlp.predict(yearFeature(r.year)))),
+      logLinear: Math.round(loglin.predict(r.year)),
+    })),
     yearlyForecast: yearly,
     forecastStartYear: forecastStart,
     forecastEndYear: FORECAST_END_YEAR,
