@@ -16,7 +16,16 @@ dist-ssr
 public/data/_dfo_floods.*
 public/data/_FloodArchive.*
 scripts/_peek_gpkg.py
-scripts/out/
+# Regenerované mezivýstupy; trend grafy držíme v gitu kvůli sdílení
+scripts/out/*
+!scripts/out/trends/
+!scripts/out/trends/**
+!scripts/out/trends-legacy/
+!scripts/out/trends-legacy/**
+!scripts/out/trends-components/
+!scripts/out/trends-components/**
+!scripts/out/trends-observed/
+!scripts/out/trends-observed/**
 
 # Editor directories and files
 .vscode/*

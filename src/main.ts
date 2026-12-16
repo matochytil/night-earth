@@ -23,6 +23,7 @@ import { createTimeline } from "./timeline";
 
 type ForecastModelId = "believable" | "legacy";
 type DurationMode = "presentation" | "estimated";
+type VisualMode = "night" | "platno";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) {
@@ -97,6 +98,16 @@ app.innerHTML = `
           <span>Model 2</span>
         </label>
       </div>
+      <div class="hud__models hud__models--visual" id="visual-toggles" role="group" aria-label="Vizuál">
+        <label class="model-switch__opt">
+          <input type="radio" name="visual-mode" value="night" checked />
+          <span>Noc</span>
+        </label>
+        <label class="model-switch__opt">
+          <input type="radio" name="visual-mode" value="platno" />
+          <span>Plátno</span>
+        </label>
+      </div>
     </div>
     <div class="hud__legend">
       <div class="hud__legend-title">Magnituda (zemětřesení)</div>
@@ -123,6 +134,7 @@ const predBadge = document.querySelector<HTMLDivElement>("#pred-badge");
 const layerToggles = document.querySelector<HTMLDivElement>("#layer-toggles");
 const modelToggles = document.querySelector<HTMLDivElement>("#model-toggles");
 const durationToggles = document.querySelector<HTMLDivElement>("#duration-toggles");
+const visualToggles = document.querySelector<HTMLDivElement>("#visual-toggles");
 
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
@@ -154,9 +166,10 @@ controls.enablePan = false;
 controls.minDistance = 2.2;
 controls.maxDistance = 8;
 controls.autoRotate = true;
-controls.autoRotateSpeed = 0.28;
+controls.autoRotateSpeed = 0.45;
 
-scene.add(new THREE.AmbientLight(0x2a3348, 0.45));
+const ambientLight = new THREE.AmbientLight(0x2a3348, 0.45);
+scene.add(ambientLight);
 const keyLight = new THREE.DirectionalLight(0x9aafd8, 0.7);
 keyLight.position.set(4, 1.5, 2.5);
 scene.add(keyLight);
@@ -238,15 +251,60 @@ function createSoftBackGlow(): THREE.Sprite {
 
 const stars = createStarfield();
 scene.add(stars);
-earthGroup.add(createSoftBackGlow());
+const softGlow = createSoftBackGlow();
+earthGroup.add(softGlow);
 
 let timeline: ReturnType<typeof createTimeline> | null = null;
 let observedLayer: QuakeLayer | null = null;
 let forecastLayerBelievable: QuakeLayer | null = null;
 let forecastLayerLegacy: QuakeLayer | null = null;
+let earthMaterial: THREE.MeshStandardMaterial | null = null;
 let quakesEnabled = true;
 let forecastModel: ForecastModelId = "legacy";
 let durationMode: DurationMode = "presentation";
+let visualMode: VisualMode = "night";
+
+function applyVisualMode(mode: VisualMode) {
+  visualMode = mode;
+  document.body.classList.toggle("visual-platno", mode === "platno");
+
+  const fog = scene.fog as THREE.FogExp2 | null;
+  if (mode === "platno") {
+    scene.background = new THREE.Color(0x1a2744);
+    if (fog) {
+      fog.color.set(0x1a2744);
+      fog.density = 0.0035;
+    }
+    renderer.toneMappingExposure = 1.55;
+    ambientLight.color.set(0x4a5a78);
+    ambientLight.intensity = 0.78;
+    keyLight.color.set(0xb8c8e8);
+    keyLight.intensity = 1.05;
+    fillLight.color.set(0x5a6a88);
+    fillLight.intensity = 0.58;
+    if (earthMaterial) earthMaterial.emissiveIntensity = 2.05;
+    softGlow.material.opacity = 0.9;
+    (stars.material as THREE.PointsMaterial).opacity = 0.95;
+    (stars.material as THREE.PointsMaterial).size = 0.055;
+  } else {
+    scene.background = new THREE.Color(0x0d1426);
+    if (fog) {
+      fog.color.set(0x0d1426);
+      fog.density = 0.005;
+    }
+    renderer.toneMappingExposure = 1.1;
+    ambientLight.color.set(0x2a3348);
+    ambientLight.intensity = 0.45;
+    keyLight.color.set(0x9aafd8);
+    keyLight.intensity = 0.7;
+    fillLight.color.set(0x3a4560);
+    fillLight.intensity = 0.35;
+    if (earthMaterial) earthMaterial.emissiveIntensity = 1.35;
+    softGlow.material.opacity = 0.65;
+    (stars.material as THREE.PointsMaterial).opacity = 0.9;
+    (stars.material as THREE.PointsMaterial).size = 0.045;
+  }
+}
 const hazardEnabled: Record<HazardKind, boolean> = {
   tsunami: true,
   tornado: true,
@@ -426,6 +484,12 @@ durationToggles?.addEventListener("change", (ev) => {
   if (timeline) refreshQuakes(timeline.getTime());
 });
 
+visualToggles?.addEventListener("change", (ev) => {
+  const input = ev.target as HTMLInputElement | null;
+  if (!input || input.type !== "radio" || input.name !== "visual-mode") return;
+  applyVisualMode(input.value as VisualMode);
+});
+
 async function bootstrap() {
   setStatus("Loading earth texture…");
   const nightMap = await new Promise<THREE.Texture>((resolve, reject) => {
@@ -439,19 +503,18 @@ async function bootstrap() {
   nightMap.colorSpace = THREE.SRGBColorSpace;
   nightMap.anisotropy = renderer.capabilities.getMaxAnisotropy();
 
-  const earth = new THREE.Mesh(
-    new THREE.SphereGeometry(1, 96, 96),
-    new THREE.MeshStandardMaterial({
-      map: nightMap,
-      emissiveMap: nightMap,
-      emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 1.35,
-      roughness: 0.92,
-      metalness: 0.05,
-    }),
-  );
+  earthMaterial = new THREE.MeshStandardMaterial({
+    map: nightMap,
+    emissiveMap: nightMap,
+    emissive: new THREE.Color(0xffffff),
+    emissiveIntensity: 1.35,
+    roughness: 0.92,
+    metalness: 0.05,
+  });
+  const earth = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 96), earthMaterial);
   earth.rotation.y = Math.PI;
   earthGroup.add(earth);
+  applyVisualMode(visualMode);
 
   // Show globe immediately — data loads after
   loadingEl?.classList.add("is-hidden");
@@ -638,8 +701,8 @@ function animate() {
   requestAnimationFrame(animate);
   timer.update();
   const delta = timer.getDelta();
-  earthGroup.rotation.y += delta * 0.018;
-  stars.rotation.y -= delta * 0.004;
+  earthGroup.rotation.y += delta * 0.03;
+  stars.rotation.y -= delta * 0.006;
   timeline?.update(delta);
   controls.autoRotate = timeline?.isPlaying() ?? true;
   controls.update();

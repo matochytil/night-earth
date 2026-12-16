@@ -20,6 +20,44 @@ body {
   color: rgba(220, 230, 255, 0.72);
 }
 
+/* Projector / canvas — slightly brighter HUD + page chrome; globe lights in main.ts */
+body.visual-platno,
+body.visual-platno #app {
+  background: #1a2744;
+}
+
+body.visual-platno {
+  color: rgba(240, 246, 255, 0.88);
+}
+
+body.visual-platno .hud__brand,
+body.visual-platno .hud__legend-title,
+body.visual-platno .hud__hint,
+body.visual-platno .hud__stat-label {
+  color: rgba(210, 225, 255, 0.72);
+}
+
+body.visual-platno .hud__title h1,
+body.visual-platno .hud__stat-value {
+  color: rgba(255, 255, 255, 0.96);
+}
+
+body.visual-platno .hud__layers,
+body.visual-platno .hud__legend,
+body.visual-platno .layer-toggle {
+  color: rgba(220, 232, 255, 0.88);
+}
+
+body.visual-platno .hud__models,
+body.visual-platno .timeline {
+  background: rgba(22, 32, 58, 0.88);
+  border-color: rgba(160, 185, 240, 0.28);
+}
+
+body.visual-platno .loading {
+  background: radial-gradient(ellipse at center, #243658 0%, #1a2744 70%);
+}
+
 #app {
   position: relative;
 }
@@ -91,9 +129,12 @@ canvas {
   right: 1.75rem;
   z-index: 3;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.45rem;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: min(40rem, calc(100vw - 3.5rem));
   pointer-events: none;
 }
 
@@ -119,6 +160,14 @@ canvas {
   background: rgba(90, 180, 140, 0.22);
 }
 
+.hud__models--visual {
+  border-color: rgba(180, 160, 100, 0.4);
+}
+
+.hud__models--visual .model-switch__opt input:checked + span {
+  background: rgba(220, 190, 110, 0.22);
+}
+
 .model-switch__opt {
   position: relative;
   cursor: pointer;
@@ -133,10 +182,11 @@ canvas {
 
 .model-switch__opt span {
   display: block;
-  padding: 0.4rem 0.75rem;
+  padding: 0.35rem 0.65rem;
   border-radius: 6px;
-  font-size: 0.72rem;
-  letter-spacing: 0.06em;
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
   color: rgba(170, 190, 230, 0.65);
   transition: background 0.15s ease, color 0.15s ease;
 }
@@ -248,7 +298,8 @@ canvas {
 
 .hud__stats {
   position: absolute;
-  top: 6.6rem;
+  /* Below the horizontal toggle row (Okno / Model / Noc·Plátno) */
+  top: 5.85rem;
   right: 1.75rem;
   text-align: right;
   display: flex;
