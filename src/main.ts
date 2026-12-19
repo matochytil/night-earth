@@ -19,6 +19,7 @@ import {
   type HazardLayer,
 } from "./hazards";
 import { formatPeople, worldPopulation } from "./population";
+import { publicUrl } from "./public-url";
 import { createTimeline } from "./timeline";
 
 type ForecastModelId = "believable" | "legacy";
@@ -494,7 +495,7 @@ async function bootstrap() {
   setStatus("Loading earth texture…");
   const nightMap = await new Promise<THREE.Texture>((resolve, reject) => {
     new THREE.TextureLoader().load(
-      "/textures/earth-night.jpg",
+      publicUrl("textures/earth-night.jpg"),
       resolve,
       undefined,
       reject,
@@ -522,8 +523,8 @@ async function bootstrap() {
 
   setStatus("Loading USGS catalog (binary)…");
   const [obsMeta, obsBin] = await Promise.all([
-    loadQuakeMeta("/data/earthquakes-m5.meta.json"),
-    loadQuakeBin("/data/earthquakes-m5.bin"),
+    loadQuakeMeta(publicUrl("data/earthquakes-m5.meta.json")),
+    loadQuakeBin(publicUrl("data/earthquakes-m5.bin")),
   ]);
   await yieldToBrowser();
   observedLayer = createQuakeLayerFromBin(obsBin, "observed");
@@ -573,11 +574,11 @@ async function bootstrap() {
   }
 
   forecastLayerBelievable = await loadQuakeForecast(
-    "/data/forecast-m5",
+    publicUrl("data/forecast-m5"),
     "uvěřitelná predikce zemětřesení",
   );
   forecastLayerLegacy = await loadQuakeForecast(
-    "/data/forecast-m5-legacy",
+    publicUrl("data/forecast-m5-legacy"),
     "extrémní MLP predikce zemětřesení",
   );
   void obsMeta;
@@ -587,7 +588,7 @@ async function bootstrap() {
     const bundle: HazardBundle = {};
     try {
       setStatus(`Loading ${kind}…`);
-      const bin = await loadHazardBin(`/data/${kind}.bin`);
+      const bin = await loadHazardBin(publicUrl(`data/${kind}.bin`));
       await yieldToBrowser();
       const layer = createHazardLayerFromBin(bin, kind);
       layer.root.rotation.y = Math.PI;
@@ -603,8 +604,8 @@ async function bootstrap() {
       try {
         setStatus(`Loading ${kind} ${variant} forecast…`);
         const [meta, bin] = await Promise.all([
-          loadHazardMeta(`/data/${kind}${suffix}.meta.json`),
-          loadHazardBin(`/data/${kind}${suffix}.bin`),
+          loadHazardMeta(publicUrl(`data/${kind}${suffix}.meta.json`)),
+          loadHazardBin(publicUrl(`data/${kind}${suffix}.bin`)),
         ]);
         await yieldToBrowser();
         const layer = createHazardLayerFromBin(bin, kind, { forecast: true });
@@ -622,8 +623,8 @@ async function bootstrap() {
     try {
       setStatus(`Loading ${kind} hindcast…`);
       const [meta, bin] = await Promise.all([
-        loadHazardMeta(`/data/${kind}-hindcast.meta.json`),
-        loadHazardBin(`/data/${kind}-hindcast.bin`),
+        loadHazardMeta(publicUrl(`data/${kind}-hindcast.meta.json`)),
+        loadHazardBin(publicUrl(`data/${kind}-hindcast.bin`)),
       ]);
       await yieldToBrowser();
       const layer = createHazardLayerFromBin(bin, kind, { forecast: true });
