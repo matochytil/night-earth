@@ -18,13 +18,18 @@ Stačí otevřít odkaz v prohlížeči.
 
 ## Spuštění lokálně (vývoj / úpravy)
 
+Potřebuješ [Node.js](https://nodejs.org/) (LTS). Po stažení ZIP otevři **vnitřní** složku projektu (tu s `package.json`), ne jen nadřazený ZIP adresář.
+
 ```bash
-cd night-earth
+cd night-earth-master
 npm install
 npm run dev
 ```
 
-Pak otevři http://localhost:5173/
+`npm install` je povinné — bez něj `npm run dev` skončí hláškou `'vite' is not recognized`.  
+Po instalaci otevři http://localhost:5173/
+
+Při `git clone` se složka jmenuje `night-earth` místo `night-earth-master`.
 
 ```bash
 npm run build      # produkční build do dist/
