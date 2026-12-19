@@ -620,21 +620,21 @@ async function bootstrap() {
       }
     }
 
-    try {
-      setStatus(`Loading ${kind} hindcast…`);
-      const [meta, bin] = await Promise.all([
-        loadHazardMeta(publicUrl(`data/${kind}-hindcast.meta.json`)),
-        loadHazardBin(publicUrl(`data/${kind}-hindcast.bin`)),
-      ]);
-      await yieldToBrowser();
-      const layer = createHazardLayerFromBin(bin, kind, { forecast: true });
-      if (meta.yearlyForecast) layer.applyDeathScales(meta.yearlyForecast);
-      layer.root.rotation.y = Math.PI;
-      earthGroup.add(layer.root);
-      bundle.hindcast = layer;
-      void meta;
-    } catch (err) {
-      if (kind === "flood" || kind === "tornado") {
+    if (kind === "tornado" || kind === "flood") {
+      try {
+        setStatus(`Loading ${kind} hindcast…`);
+        const [meta, bin] = await Promise.all([
+          loadHazardMeta(publicUrl(`data/${kind}-hindcast.meta.json`)),
+          loadHazardBin(publicUrl(`data/${kind}-hindcast.bin`)),
+        ]);
+        await yieldToBrowser();
+        const layer = createHazardLayerFromBin(bin, kind, { forecast: true });
+        if (meta.yearlyForecast) layer.applyDeathScales(meta.yearlyForecast);
+        layer.root.rotation.y = Math.PI;
+        earthGroup.add(layer.root);
+        bundle.hindcast = layer;
+        void meta;
+      } catch (err) {
         console.warn(`${kind} hindcast skipped:`, err);
       }
     }
